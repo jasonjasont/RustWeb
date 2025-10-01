@@ -7,8 +7,11 @@ name = "RustWeb"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
+ "native-tls",
  "reqwest",
  "tokio",
+ "tokio-native-tls",
  "trust-dns-resolver",
 ]
 

@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
+use base64::{Engine as _, engine::general_purpose};
 use reqwest;
 use std::collections::HashMap;
 use std::env;
+use tokio::process::Command as TokioCommand;
 use trust_dns_resolver::config::*;
 use trust_dns_resolver::TokioAsyncResolver;
 
@@ -35,6 +37,12 @@ async fn main() -> Result<()> {
     
     // 7. Extraire et stocker les balises HTML, afficher H1
     extract_and_display_html_tags(&url).await?;
+    
+    // 8. Afficher les informations du certificat SSL
+    display_certificate_info(&url).await?;
+    
+    // 9. Afficher le traceroute vers le site web
+    display_traceroute(&url).await?;
 
     println!("\nRequete GET reussie !");
     println!("Status: {}", response.status());
@@ -569,4 +577,285 @@ fn strip_html_tags(input: &str) -> String {
     }
     
     result
+}
+
+async fn display_certificate_info(url: &str) -> Result<()> {
+    println!("\nInformations du certificat SSL...");
+    
+    // Extraire le domaine de l'URL
+    let domain = extract_domain(url)?;
+    let port = if url.starts_with("https://") { 443 } else { 80 };
+    
+    // Pour HTTPS uniquement
+    if !url.starts_with("https://") {
+        println!("   Analyse du certificat non disponible (connexion non-HTTPS)");
+        return Ok(());
+    }
+    
+    // Utiliser reqwest pour obtenir les informations de certificat
+    // Note: Cette approche est simplifiée car l'accès direct au certificat
+    // avec reqwest est limité. Dans un cas réel, on utiliserait openssl ou rustls
+    match std::net::TcpStream::connect(format!("{}:{}", domain, port)) {
+        Ok(stream) => {
+            // Créer une connexion TLS
+            let connector = native_tls::TlsConnector::new()
+                .context("Erreur lors de la création du connecteur TLS")?;
+            
+            match connector.connect(&domain, stream) {
+                Ok(tls_stream) => {
+                    // Obtenir les informations du certificat
+                    if let Some(peer_certificate) = tls_stream.peer_certificate()
+                        .context("Erreur lors de la récupération du certificat")? {
+                        
+                        // Afficher les informations du certificat
+                        display_certificate_details(&peer_certificate)?;
+                    } else {
+                        println!("   Aucun certificat disponible");
+                    }
+                }
+                Err(e) => {
+                    println!("   Erreur lors de la connexion TLS: {}", e);
+                }
+            }
+        }
+        Err(e) => {
+            println!("   Erreur lors de la connexion TCP: {}", e);
+        }
+    }
+    
+    Ok(())
+}
+
+fn display_certificate_details(cert: &native_tls::Certificate) -> Result<()> {
+    // Obtenir le DER du certificat
+    let der = cert.to_der().context("Erreur lors de la conversion en DER")?;
+    
+    // Afficher des informations basiques
+    println!("   Taille du certificat: {} octets", der.len());
+    
+    // Encoder en base64 pour l'affichage (première partie)
+    let encoded = general_purpose::STANDARD.encode(&der);
+    let preview = if encoded.len() > 64 {
+        format!("{}...", &encoded[..64])
+    } else {
+        encoded
+    };
+    println!("   Certificat (Base64, apercu): {}", preview);
+    
+    // Analyse basique du DER pour extraire des informations
+    // Note: Ceci est une implémentation simplifiée
+    // Dans un vrai projet, on utiliserait une bibliothèque comme x509-parser
+    
+    println!("   Clé publique:");
+    println!("      Format: X.509 DER");
+    println!("      Taille: {} octets", der.len());
+    
+    // Recherche de patterns dans le DER pour identifier le type de clé
+    if let Some(key_info) = analyze_der_for_key_type(&der) {
+        println!("      Type de clé: {}", key_info);
+    } else {
+        println!("      Type de clé: Non déterminé");
+    }
+    
+    println!("   Autorité de certification:");
+    // Recherche de l'émetteur dans le DER
+    if let Some(issuer_info) = extract_issuer_from_der(&der) {
+        println!("      Émetteur: {}", issuer_info);
+    } else {
+        println!("      Émetteur: Non déterminé (analyse DER limitée)");
+        println!("      Note: Utiliser OpenSSL ou une bibliothèque x509 complète");
+        println!("            pour une analyse détaillée du certificat");
+    }
+    
+    Ok(())
+}
+
+fn analyze_der_for_key_type(der: &[u8]) -> Option<String> {
+    // Recherche de signatures RSA, ECDSA dans le DER
+    // Ceci est une approche simplifiée
+    
+    if der.windows(9).any(|window| window == b"rsaEncryption") {
+        Some("RSA".to_string())
+    } else if der.windows(7).any(|window| window == b"id-ecPublicKey") {
+        Some("ECDSA".to_string())
+    } else if der.windows(11).any(|window| window == b"id-Ed25519") {
+        Some("Ed25519".to_string())
+    } else {
+        None
+    }
+}
+
+fn extract_issuer_from_der(der: &[u8]) -> Option<String> {
+    // Recherche simple de patterns d'autorités connues dans le DER
+    // Note: Ceci est très basique et ne remplace pas un vrai parser X.509
+    
+    let common_cas = [
+        ("Let's Encrypt", "Let's Encrypt Authority"),
+        ("DigiCert", "DigiCert Inc"),
+        ("GlobalSign", "GlobalSign"),
+        ("Comodo", "Comodo CA"),
+        ("GeoTrust", "GeoTrust Inc"),
+        ("VeriSign", "VeriSign"),
+        ("Thawte", "Thawte"),
+        ("RapidSSL", "RapidSSL"),
+        ("GoDaddy", "Go Daddy"),
+        ("Cloudflare", "Cloudflare Inc"),
+    ];
+    
+    for (name, full_name) in &common_cas {
+        if der.windows(name.len()).any(|window| window == name.as_bytes()) {
+            return Some(full_name.to_string());
+        }
+    }
+    
+    None
+}
+
+async fn display_traceroute(url: &str) -> Result<()> {
+    println!("\nTraceroute vers le site web...");
+    
+    // Extraire le domaine de l'URL
+    let domain = extract_domain(url)?;
+    
+    // Essayer d'abord traceroute, puis tracert (Windows)
+    let result = if cfg!(target_os = "windows") {
+        // Windows: utiliser tracert
+        TokioCommand::new("tracert")
+            .arg("-h")
+            .arg("15") // Maximum 15 hops
+            .arg(&domain)
+            .output()
+            .await
+    } else {
+        // Unix/Linux: utiliser traceroute
+        TokioCommand::new("traceroute")
+            .arg("-m")
+            .arg("15") // Maximum 15 hops
+            .arg("-n") // Affichage numérique seulement
+            .arg(&domain)
+            .output()
+            .await
+    };
+    
+    match result {
+        Ok(output) => {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                parse_and_display_traceroute(&stdout, &domain);
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                println!("   Erreur lors du traceroute: {}", stderr);
+                
+                // Fallback: essayer une approche alternative
+                fallback_traceroute(&domain).await?;
+            }
+        }
+        Err(_) => {
+            println!("   Commande traceroute non disponible, utilisation d'une approche alternative...");
+            fallback_traceroute(&domain).await?;
+        }
+    }
+    
+    Ok(())
+}
+
+fn parse_and_display_traceroute(output: &str, domain: &str) {
+    println!("   Route vers {}:", domain);
+    
+    let mut hop_count = 0;
+    let mut found_ips = Vec::new();
+    
+    for line in output.lines() {
+        let line = line.trim();
+        
+        // Ignorer les lignes vides et les en-têtes
+        if line.is_empty() || line.starts_with("traceroute") || line.starts_with("Tracing") {
+            continue;
+        }
+        
+        // Extraire les IPs de chaque ligne
+        if let Some(ip) = extract_ip_from_traceroute_line(line) {
+            hop_count += 1;
+            found_ips.push(ip.clone());
+            println!("      Hop {}: {}", hop_count, ip);
+            
+            // Limiter à 15 hops pour éviter les boucles
+            if hop_count >= 15 {
+                break;
+            }
+        }
+    }
+    
+    if found_ips.is_empty() {
+        println!("      Aucune IP d'equipement reseau detectee");
+    } else {
+        println!("   Total d'equipements traverses: {}", found_ips.len());
+    }
+}
+
+fn extract_ip_from_traceroute_line(line: &str) -> Option<String> {
+    // Recherche d'adresses IP dans la ligne
+    // Format typique: " 1  192.168.1.1  1.234 ms  1.456 ms  1.789 ms"
+    // ou: " 1  * * *" pour timeout
+    
+    if line.contains("* * *") {
+        return None;
+    }
+    
+    // Chercher une adresse IP dans la ligne
+    for word in line.split_whitespace() {
+        if is_valid_ip(word) {
+            return Some(word.to_string());
+        }
+    }
+    
+    None
+}
+
+fn is_valid_ip(s: &str) -> bool {
+    // Vérification simple d'une adresse IPv4
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    
+    for part in parts {
+        if part.parse::<u8>().is_err() {
+            return false;
+        }
+    }
+    
+    true
+}
+
+async fn fallback_traceroute(domain: &str) -> Result<()> {
+    println!("   Approche alternative: analyse des hops reseau...");
+    
+    // Approche simple: résoudre l'IP et montrer quelques étapes connues
+    let resolver = TokioAsyncResolver::tokio(
+        ResolverConfig::default(),
+        ResolverOpts::default(),
+    );
+    
+    match resolver.lookup_ip(domain).await {
+        Ok(lookup_result) => {
+            if let Some(target_ip) = lookup_result.iter().next() {
+                println!("      Destination finale: {}", target_ip);
+                
+                // Simuler quelques hops typiques (cette approche est limitée)
+                println!("      Note: Traceroute complet non disponible");
+                println!("      Pour un traceroute complet, installer:");
+                if cfg!(target_os = "windows") {
+                    println!("         - tracert (inclus dans Windows)");
+                } else {
+                    println!("         - traceroute (sudo apt install traceroute)");
+                }
+            }
+        }
+        Err(e) => {
+            println!("      Erreur lors de la resolution pour traceroute: {}", e);
+        }
+    }
+    
+    Ok(())
 }
