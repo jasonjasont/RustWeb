@@ -20,7 +20,7 @@ async fn main() -> Result<()> {
     // 2. Afficher l'IP et le nom du serveur DNS qui résout le nom de domaine
     resolve_dns(&url).await?;
     
-    // 3. Afficher l'IP et le port source de la connexion
+    // 3. Afficher l'IP et le port source/destination de la connexion
     display_source_connection(&url).await?;
 
     println!("\nRequete GET reussie !");
@@ -129,9 +129,7 @@ async fn display_source_connection(url: &str) -> Result<()> {
     match resolver.lookup_ip(&domain).await {
         Ok(lookup_result) => {
             if let Some(dest_ip) = lookup_result.iter().next() {
-                println!("Connexion vers {}:{}", dest_ip, port);
-                
-                // Tenter de créer une connexion pour obtenir les informations de socket local
+                // Tenter de créer une connexion pour obtenir les informations de socket local et distant
                 match std::net::TcpStream::connect(format!("{}:{}", dest_ip, port)) {
                     Ok(stream) => {
                         match stream.local_addr() {
@@ -141,6 +139,17 @@ async fn display_source_connection(url: &str) -> Result<()> {
                             }
                             Err(e) => {
                                 println!("   Erreur lors de la recuperation de l'adresse locale: {}", e);
+                            }
+                        }
+                        
+                        // Afficher aussi l'IP de destination réellement utilisée
+                        match stream.peer_addr() {
+                            Ok(peer_addr) => {
+                                println!("   IP de destination utilisee: {}", peer_addr.ip());
+                                println!("   Port de destination: {}", peer_addr.port());
+                            }
+                            Err(e) => {
+                                println!("   Erreur lors de la recuperation de l'adresse distante: {}", e);
                             }
                         }
                     }
