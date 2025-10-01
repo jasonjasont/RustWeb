@@ -28,6 +28,9 @@ async fn main() -> Result<()> {
     
     // 5. Afficher les headers de sécurité HTML
     display_html_security_headers(&url).await?;
+    
+    // 6. Afficher le Content-Type
+    display_content_type(&response)?;
 
     println!("\nRequete GET reussie !");
     println!("Status: {}", response.status());
@@ -319,4 +322,115 @@ fn extract_meta_content(html: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn display_content_type(response: &reqwest::Response) -> Result<()> {
+    println!("\nContent-Type...");
+    
+    let headers = response.headers();
+    
+    if let Some(content_type) = headers.get("content-type") {
+        match content_type.to_str() {
+            Ok(content_type_str) => {
+                println!("   Content-Type: {}", content_type_str);
+                
+                // Analyser et expliquer le Content-Type
+                analyze_content_type(content_type_str);
+            }
+            Err(_) => {
+                println!("   Content-Type: [valeur non-UTF8]");
+            }
+        }
+    } else {
+        println!("   Content-Type: Non specifie");
+    }
+    
+    Ok(())
+}
+
+fn analyze_content_type(content_type: &str) {
+    println!("   Analyse du Content-Type:");
+    
+    let main_type = content_type.split(';').next().unwrap_or(content_type).trim();
+    
+    match main_type {
+        "text/html" => {
+            println!("      Type: Document HTML");
+            println!("      Utilite: Page web avec contenu HTML structure");
+        }
+        "text/plain" => {
+            println!("      Type: Texte brut");
+            println!("      Utilite: Contenu textuel sans formatage");
+        }
+        "application/json" => {
+            println!("      Type: Donnees JSON");
+            println!("      Utilite: Echange de donnees structurees");
+        }
+        "application/xml" | "text/xml" => {
+            println!("      Type: Document XML");
+            println!("      Utilite: Donnees structurees au format XML");
+        }
+        "application/javascript" | "text/javascript" => {
+            println!("      Type: Code JavaScript");
+            println!("      Utilite: Script executable cote client");
+        }
+        "text/css" => {
+            println!("      Type: Feuille de style CSS");
+            println!("      Utilite: Mise en forme et presentation");
+        }
+        "image/jpeg" | "image/jpg" => {
+            println!("      Type: Image JPEG");
+            println!("      Utilite: Image compresse avec perte");
+        }
+        "image/png" => {
+            println!("      Type: Image PNG");
+            println!("      Utilite: Image compresse sans perte");
+        }
+        "image/gif" => {
+            println!("      Type: Image GIF");
+            println!("      Utilite: Image animee ou statique");
+        }
+        "image/svg+xml" => {
+            println!("      Type: Image SVG");
+            println!("      Utilite: Image vectorielle scalable");
+        }
+        "application/pdf" => {
+            println!("      Type: Document PDF");
+            println!("      Utilite: Document portable multi-plateforme");
+        }
+        "application/octet-stream" => {
+            println!("      Type: Binaire generique");
+            println!("      Utilite: Fichier binaire de type inconnu");
+        }
+        _ => {
+            if main_type.starts_with("text/") {
+                println!("      Type: Contenu textuel");
+                println!("      Utilite: Donnees lisibles en format texte");
+            } else if main_type.starts_with("image/") {
+                println!("      Type: Contenu image");
+                println!("      Utilite: Donnees visuelles");
+            } else if main_type.starts_with("application/") {
+                println!("      Type: Application generique");
+                println!("      Utilite: Donnees specifiques a une application");
+            } else {
+                println!("      Type: Type MIME personnalise ou non reconnu");
+                println!("      Utilite: Format specifique non standard");
+            }
+        }
+    }
+    
+    // Analyser l'encodage
+    if content_type.contains("charset=") {
+        if let Some(charset_part) = content_type.split("charset=").nth(1) {
+            let charset = charset_part.split(';').next().unwrap_or(charset_part).trim();
+            println!("      Encodage: {}", charset);
+            
+            match charset.to_lowercase().as_str() {
+                "utf-8" => println!("               Support universel des caracteres"),
+                "iso-8859-1" | "latin1" => println!("               Encodage Europe occidentale"),
+                "ascii" => println!("               Caracteres ASCII basiques uniquement"),
+                _ => println!("               Encodage specifique"),
+            }
+        }
+    }
 }
