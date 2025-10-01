@@ -22,6 +22,12 @@ async fn main() -> Result<()> {
     
     // 3. Afficher l'IP et le port source/destination de la connexion
     display_source_connection(&url).await?;
+    
+    // 4. Afficher les headers de sécurité HTTP
+    display_security_headers(&response)?;
+    
+    // 5. Afficher les headers de sécurité HTML
+    display_html_security_headers(&url).await?;
 
     println!("\nRequete GET reussie !");
     println!("Status: {}", response.status());
@@ -165,4 +171,152 @@ async fn display_source_connection(url: &str) -> Result<()> {
     }
     
     Ok(())
+}
+
+fn display_security_headers(response: &reqwest::Response) -> Result<()> {
+    println!("\nHeaders de securite...");
+    
+    let headers = response.headers();
+    let mut found_security_headers = false;
+    
+    // Liste des headers de sécurité 
+    let security_headers = [
+        "strict-transport-security",
+        "content-security-policy",
+        "x-frame-options",
+        "x-content-type-options",
+        "x-xss-protection",
+        "referrer-policy",
+        "permissions-policy",
+        "expect-ct",
+        "public-key-pins",
+        "content-security-policy-report-only",
+        "x-permitted-cross-domain-policies",
+        "access-control-allow-origin",
+        "access-control-allow-credentials",
+        "access-control-allow-methods",
+        "access-control-allow-headers",
+    ];
+    
+    for security_header in &security_headers {
+        if let Some(value) = headers.get(*security_header) {
+            found_security_headers = true;
+            match value.to_str() {
+                Ok(value_str) => {
+                    println!("   {}: {}", security_header.to_uppercase(), value_str);
+                }
+                Err(_) => {
+                    println!("   {}: [valeur non-UTF8]", security_header.to_uppercase());
+                }
+            }
+        }
+    }
+    
+    if !found_security_headers {
+        println!("   Aucun header de securite detecte");
+    }
+    
+    Ok(())
+}
+
+async fn display_html_security_headers(url: &str) -> Result<()> {
+    println!("\nHeaders de securite HTML...");
+    
+    // Faire une nouvelle requête pour récupérer le contenu HTML
+    let client = reqwest::Client::new();
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .context("Erreur lors de la requête pour l'analyse HTML")?;
+    
+    let html_content = response.text().await
+        .context("Erreur lors de la lecture du contenu HTML")?;
+    
+    let mut found_html_security = false;
+    
+    // Rechercher les balises meta de sécurité
+    if let Some(csp_meta) = extract_meta_content(&html_content, "content-security-policy") {
+        found_html_security = true;
+        println!("   META Content-Security-Policy: {}", csp_meta);
+    }
+    
+    if let Some(referrer_meta) = extract_meta_content(&html_content, "referrer") {
+        found_html_security = true;
+        println!("   META Referrer Policy: {}", referrer_meta);
+    }
+    
+    if let Some(viewport_meta) = extract_meta_content(&html_content, "viewport") {
+        if viewport_meta.contains("user-scalable=no") {
+            found_html_security = true;
+            println!("   META Viewport (securite): {}", viewport_meta);
+        }
+    }
+    
+    // Rechercher les balises X-Frame-Options dans les iframes
+    if html_content.contains("sandbox=") {
+        found_html_security = true;
+        println!("   IFRAME Sandbox detecte (securite)");
+    }
+    
+    // Rechercher les attributs de sécurité dans les liens
+    if html_content.contains("rel=\"noopener\"") {
+        found_html_security = true;
+        println!("   LINK rel=\"noopener\" detecte (securite)");
+    }
+    
+    if html_content.contains("rel=\"noreferrer\"") {
+        found_html_security = true;
+        println!("   LINK rel=\"noreferrer\" detecte (securite)");
+    }
+    
+    // Rechercher les attributs crossorigin
+    if html_content.contains("crossorigin=") {
+        found_html_security = true;
+        println!("   Attribut crossorigin detecte (securite CORS)");
+    }
+    
+    // Rechercher les attributs integrity pour SRI (Subresource Integrity)
+    if html_content.contains("integrity=") {
+        found_html_security = true;
+        println!("   Attribut integrity detecte (SRI - Subresource Integrity)");
+    }
+    
+    if !found_html_security {
+        println!("   Aucun header de securite HTML detecte");
+    }
+    
+    Ok(())
+}
+
+fn extract_meta_content(html: &str, name: &str) -> Option<String> {
+    // Recherche simple des balises meta avec http-equiv ou name
+    let patterns = [
+        format!("http-equiv=\"{}\"", name),
+        format!("http-equiv='{}'", name),
+        format!("name=\"{}\"", name),
+        format!("name='{}'", name),
+    ];
+    
+    for pattern in &patterns {
+        if let Some(start) = html.to_lowercase().find(&pattern.to_lowercase()) {
+            // Trouver le début de la balise meta
+            if let Some(meta_start) = html[..start].rfind("<meta") {
+                // Trouver la fin de la balise meta
+                if let Some(meta_end) = html[meta_start..].find('>') {
+                    let meta_tag = &html[meta_start..meta_start + meta_end + 1];
+                    
+                    // Extraire le contenu
+                    if let Some(content_start) = meta_tag.to_lowercase().find("content=") {
+                        let content_part = &meta_tag[content_start + 8..];
+                        let quote_char = if content_part.starts_with('"') { '"' } else { '\'' };
+                        if let Some(content_end) = content_part[1..].find(quote_char) {
+                            return Some(content_part[1..content_end + 1].to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
