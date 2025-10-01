@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use reqwest;
+use std::collections::HashMap;
 use std::env;
 use trust_dns_resolver::config::*;
 use trust_dns_resolver::TokioAsyncResolver;
@@ -31,6 +32,9 @@ async fn main() -> Result<()> {
     
     // 6. Afficher le Content-Type
     display_content_type(&response)?;
+    
+    // 7. Extraire et stocker les balises HTML, afficher H1
+    extract_and_display_html_tags(&url).await?;
 
     println!("\nRequete GET reussie !");
     println!("Status: {}", response.status());
@@ -433,4 +437,136 @@ fn analyze_content_type(content_type: &str) {
             }
         }
     }
+}
+
+async fn extract_and_display_html_tags(url: &str) -> Result<()> {
+    println!("\nExtraction des balises HTML...");
+    
+    // Faire une nouvelle requête pour récupérer le contenu HTML
+    let client = reqwest::Client::new();
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .context("Erreur lors de la requête pour l'extraction HTML")?;
+    
+    let html_content = response.text().await
+        .context("Erreur lors de la lecture du contenu HTML")?;
+    
+    // Stocker les balises dans un HashMap
+    let mut html_tags: HashMap<String, Vec<String>> = HashMap::new();
+    
+    // Extraire toutes les balises HTML
+    extract_html_tags(&html_content, &mut html_tags);
+    
+    // Afficher le nombre total de balises trouvées
+    let total_tags: usize = html_tags.values().map(|v| v.len()).sum();
+    println!("   Total de balises trouvees: {}", total_tags);
+    
+    // Afficher quelques statistiques
+    println!("   Types de balises uniques: {}", html_tags.len());
+    
+    // Rechercher et afficher spécifiquement la balise H1
+    display_h1_tags(&html_tags);
+    
+    Ok(())
+}
+
+fn extract_html_tags(html: &str, tags_map: &mut HashMap<String, Vec<String>>) {
+    // Utiliser une expression régulière simple pour extraire les balises
+    let mut current_pos = 0;
+    
+    while let Some(start) = html[current_pos..].find('<') {
+        let absolute_start = current_pos + start;
+        
+        if let Some(end) = html[absolute_start..].find('>') {
+            let absolute_end = absolute_start + end;
+            let tag_content = &html[absolute_start..=absolute_end];
+            
+            // Extraire le nom de la balise
+            if let Some(tag_name) = extract_tag_name(tag_content) {
+                // Ignorer les balises de fermeture, commentaires, et doctype
+                if !tag_name.starts_with('/') && !tag_name.starts_with('!') && !tag_name.starts_with('?') {
+                    let clean_tag_name = tag_name.split_whitespace().next().unwrap_or(&tag_name).to_lowercase();
+                    
+                    // Pour certaines balises, essayer d'extraire le contenu
+                    let content = if matches!(clean_tag_name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "title" | "p") {
+                        extract_tag_content_safe(html, &clean_tag_name, absolute_end + 1)
+                    } else {
+                        tag_content.to_string()
+                    };
+                    
+                    tags_map.entry(clean_tag_name)
+                        .or_insert_with(Vec::new)
+                        .push(content);
+                }
+            }
+            current_pos = absolute_end + 1;
+        } else {
+            current_pos = absolute_start + 1;
+        }
+    }
+}
+
+fn extract_tag_content_safe(html: &str, tag_name: &str, content_start: usize) -> String {
+    let closing_tag = format!("</{}>", tag_name);
+    
+    // Rechercher la balise fermante à partir de content_start
+    if content_start < html.len() {
+        if let Some(content_end_rel) = html[content_start..].find(&closing_tag) {
+            let content = &html[content_start..content_start + content_end_rel];
+            return content.trim().to_string();
+        }
+    }
+    
+    // Si on ne trouve pas la balise fermante, retourner une chaîne vide
+    String::new()
+}
+
+fn extract_tag_name(tag_content: &str) -> Option<String> {
+    if tag_content.len() < 3 { // Au minimum <a>
+        return None;
+    }
+    
+    let inner = &tag_content[1..tag_content.len()-1]; // Enlever < et >
+    Some(inner.split_whitespace().next()?.to_string())
+}
+
+fn display_h1_tags(tags_map: &HashMap<String, Vec<String>>) {
+    println!("\nBalises H1 trouvees:");
+    
+    if let Some(h1_tags) = tags_map.get("h1") {
+        if h1_tags.is_empty() {
+            println!("   Aucune balise H1 trouvee");
+        } else {
+            println!("   Nombre de balises H1: {}", h1_tags.len());
+            for (index, h1_content) in h1_tags.iter().enumerate() {
+                // Nettoyer le contenu (enlever les balises internes si présentes)
+                let clean_content = strip_html_tags(h1_content);
+                if !clean_content.trim().is_empty() {
+                    println!("   H1 #{}: \"{}\"", index + 1, clean_content.trim());
+                } else {
+                    println!("   H1 #{}: [contenu vide ou non textuel]", index + 1);
+                }
+            }
+        }
+    } else {
+        println!("   Aucune balise H1 trouvee");
+    }
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut result = String::new();
+    let mut inside_tag = false;
+    
+    for ch in input.chars() {
+        match ch {
+            '<' => inside_tag = true,
+            '>' => inside_tag = false,
+            _ if !inside_tag => result.push(ch),
+            _ => {}
+        }
+    }
+    
+    result
 }
